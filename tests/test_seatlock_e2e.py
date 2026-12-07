@@ -143,3 +143,36 @@ def test_lock_expires_after_ttl(client: httpx.Client) -> None:
     seats_view = client.get(f"/events/{event_id}/seats").json()
     assert seats_view[0]["state"] == "HELD"
     assert seats_view[0]["holder_id"] == "holder-2"
+
+
+def test_idempotent_lock_and_confirm_retries(client: httpx.Client) -> None:
+    _, seats = create_event_and_seats(client, ["D1"])
+    seat_d1 = seats[0]["id"]
+
+    first_lock = client.post(
+        f"/seats/{seat_d1}/lock",
+        json={"holder_id": "carol", "ttl_seconds": 120},
+    )
+    assert first_lock.status_code == 201
+    token = first_lock.json()["lock_token"]
+
+    retry_lock = client.post(
+        f"/seats/{seat_d1}/lock",
+        json={"holder_id": "carol", "ttl_seconds": 120},
+    )
+    assert retry_lock.status_code == 201
+    assert retry_lock.json()["lock_token"] == token
+
+    first_confirm = client.post(
+        f"/seats/{seat_d1}/confirm",
+        json={"lock_token": token, "holder_id": "carol"},
+    )
+    assert first_confirm.status_code == 200
+    assert first_confirm.json()["status"] == "CONFIRMED"
+
+    retry_confirm = client.post(
+        f"/seats/{seat_d1}/confirm",
+        json={"lock_token": token, "holder_id": "carol"},
+    )
+    assert retry_confirm.status_code == 200
+    assert retry_confirm.json()["status"] == "CONFIRMED"

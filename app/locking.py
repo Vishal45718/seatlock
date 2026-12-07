@@ -14,7 +14,11 @@ def utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
-def expire_stale_locks(db: Session, seat_id: uuid.UUID | None = None, event_id: uuid.UUID | None = None) -> None:
+def expire_stale_locks(
+    db: Session,
+    seat_id: uuid.UUID | None = None,
+    event_id: uuid.UUID | None = None,
+) -> None:
     now = utc_now()
     stmt = (
         update(SeatLock)
@@ -42,7 +46,6 @@ def acquire_seat_lock(
     now = utc_now()
     expires_at = now + timedelta(seconds=effective_ttl)
 
-    # Lock the target Seat row first so concurrent lock requests for the same seat serialize.
     seat = db.execute(select(Seat).where(Seat.id == seat_id).with_for_update()).scalar_one_or_none()
     if seat is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Seat not found")
@@ -56,6 +59,10 @@ def acquire_seat_lock(
         )
     ).scalar_one_or_none()
     if active_lock is not None:
+        if active_lock.status == LockStatus.HELD and active_lock.holder_id == holder_id:
+            db.commit()
+            db.refresh(active_lock)
+            return active_lock
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Seat is currently {active_lock.status.value}",
@@ -106,6 +113,10 @@ def confirm_seat_lock(
     if holder_id is not None and lock.holder_id != holder_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Holder mismatch")
 
+    if lock.status == LockStatus.CONFIRMED:
+        db.commit()
+        return lock
+
     if lock.status == LockStatus.EXPIRED:
         db.commit()
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="Lock has expired")
@@ -145,7 +156,7 @@ def release_seat_lock(
     if holder_id is not None and lock.holder_id != holder_id:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Holder mismatch")
 
-    if lock.status == LockStatus.EXPIRED:
+    if lock.status in (LockStatus.RELEASED, LockStatus.EXPIRED):
         db.commit()
         return lock
 
