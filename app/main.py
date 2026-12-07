@@ -1,10 +1,20 @@
+from contextlib import asynccontextmanager
+
 from fastapi import Depends, FastAPI, HTTPException, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from app.db import get_db
+import app.models  # noqa: F401
+from app.db import Base, engine, get_db
 
-app = FastAPI(title="SeatLock API")
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    yield
+
+
+app = FastAPI(title="SeatLock API", lifespan=lifespan)
 
 
 @app.get("/health", status_code=status.HTTP_200_OK)
